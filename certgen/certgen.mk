@@ -64,14 +64,16 @@ CA_CHAIN_CRT = $(CERTGEN_BUILD_DIR)/cachain.crt
 KEYSORE_P12_RSA = $(CERTGEN_BUILD_DIR)/keystore-rsa.p12
 KEYSORE_P12_EC = $(CERTGEN_BUILD_DIR)/keystore-ec.p12
 KEYSORE_P12_DSA = $(CERTGEN_BUILD_DIR)/keystore-dsa.p12
+KEYSTORE_P12 = $(CERTGEN_BUILD_DIR)/keystore.p12
 KEYSTORE_JKS = $(CERTGEN_BUILD_DIR)/keystore.jks
 KEYSTORE_PASSWORD = changeit
 
 TRUSTSTORE_JKS = $(CERTGEN_BUILD_DIR)/truststore.jks
+TRUSTSTORE_P12 = $(CERTGEN_BUILD_DIR)/truststore.p12
 TRUSTSTORE_PASSWORD = changeit
 
 NSSDB_DIR = $(CERTGEN_BUILD_DIR)/nssdb
-NSSDB_PASSWORD = nss.SECret.123
+NSSDB_PASSWORD =
 NSSDB_FIPS ?= 0
 
 NSSDB_CLIENT_DIR = $(CERTGEN_BUILD_DIR)/nssdb-client
@@ -202,34 +204,51 @@ $(KEYSORE_P12_DSA): $(SERVER_CRT_DSA) $(SERVER_KEY_DSA) $(CA_CHAIN_CRT)
 	-name server-dsa -CAfile $(CA_CHAIN_CRT) -out $(KEYSORE_P12_DSA)  \
 	-passout pass:$(KEYSTORE_PASSWORD)
 
-# create java keystore
-$(KEYSTORE_JKS): $(KEYSORE_P12_RSA) $(KEYSORE_P12_EC) $(KEYSORE_P12_DSA)
-	$(KEYTOOL) -importkeystore \
+# create p12 keystore
+KEYSTORE_P12_DSA_DEP := $(shell if ! [ 1 = "$(TEST_PKCS11_FIPS)" ] ; then printf '%s' "$(KEYSORE_P12_DSA)" ; fi )
+$(KEYSTORE_P12): $(KEYSORE_P12_RSA) $(KEYSORE_P12_EC) $(KEYSTORE_P12_DSA_DEP)
+	$(KEYTOOL) $(KEYTOOL_PARAMS) -importkeystore \
 	-srckeystore $(KEYSORE_P12_RSA) -srcstoretype PKCS12 \
 	-srcstorepass $(KEYSTORE_PASSWORD) \
-	-destkeystore $(KEYSTORE_JKS) -deststoretype JKS \
+	-destkeystore $(KEYSTORE_P12) -deststoretype PKCS12 \
 	-deststorepass $(KEYSTORE_PASSWORD) \
 	-noprompt -v
-	$(KEYTOOL) -importkeystore \
+	$(KEYTOOL) $(KEYTOOL_PARAMS) -importkeystore \
 	-srckeystore $(KEYSORE_P12_EC) -srcstoretype PKCS12 \
 	-srcstorepass $(KEYSTORE_PASSWORD) \
-	-destkeystore $(KEYSTORE_JKS) -deststoretype JKS \
+	-destkeystore $(KEYSTORE_P12) -deststoretype PKCS12 \
 	-deststorepass $(KEYSTORE_PASSWORD) \
 	-noprompt -v
-	$(KEYTOOL) -importkeystore \
-	-srckeystore $(KEYSORE_P12_DSA) -srcstoretype PKCS12 \
+	if ! [ 1 = "$(TEST_PKCS11_FIPS)" ] ; then \
+		$(KEYTOOL) $(KEYTOOL_PARAMS) -importkeystore \
+		-srckeystore $(KEYSORE_P12_DSA) -srcstoretype PKCS12 \
+		-srcstorepass $(KEYSTORE_PASSWORD) \
+		-destkeystore $(KEYSTORE_P12) -deststoretype PKCS12 \
+		-deststorepass $(KEYSTORE_PASSWORD) \
+		-noprompt -v ; \
+	fi
+
+# create java keystore
+$(KEYSTORE_JKS): $(KEYSTORE_P12)
+	$(KEYTOOL) $(KEYTOOL_PARAMS) -importkeystore \
+	-srckeystore $(KEYSTORE_P12) -srcstoretype PKCS12 \
 	-srcstorepass $(KEYSTORE_PASSWORD) \
 	-destkeystore $(KEYSTORE_JKS) -deststoretype JKS \
 	-deststorepass $(KEYSTORE_PASSWORD) \
 	-noprompt -v
 
 # create truststore with root CA cert
+$(TRUSTSTORE_P12): $(ROOT_CRT)
+	$(KEYTOOL) $(KEYTOOL_PARAMS) -import -file $(ROOT_CRT) -alias rootca \
+	-keystore $(TRUSTSTORE_P12) -storetype PKCS12 -storepass $(TRUSTSTORE_PASSWORD) -noprompt
+
+# create truststore with root CA cert
 $(TRUSTSTORE_JKS): $(ROOT_CRT)
-	$(KEYTOOL) -import -file $(ROOT_CRT) -alias rootca \
+	$(KEYTOOL) $(KEYTOOL_PARAMS) -import -file $(ROOT_CRT) -alias rootca \
 	-keystore $(TRUSTSTORE_JKS) -storepass $(TRUSTSTORE_PASSWORD) -noprompt
 
 # create nss db with keys and certs
-$(NSSDB_DIR): $(ROOT_CRT) $(KEYSORE_P12_RSA) $(KEYSORE_P12_EC) $(KEYSORE_P12_DSA)
+$(NSSDB_DIR): $(ROOT_CRT) $(KEYSORE_P12_RSA) $(KEYSORE_P12_EC) # $(KEYSORE_P12_DSA)
 	mkdir $(NSSDB_DIR)
 	echo "$(NSSDB_PASSWORD)" > $(NSSDB_DIR)/password.txt
 	certutil -N -d $(NSSDB_DIR) -f $(NSSDB_DIR)/password.txt
@@ -237,7 +256,7 @@ $(NSSDB_DIR): $(ROOT_CRT) $(KEYSORE_P12_RSA) $(KEYSORE_P12_EC) $(KEYSORE_P12_DSA
 	certutil -A -n rootca -i $(ROOT_CRT) -t C,, -d $(NSSDB_DIR) -f $(NSSDB_DIR)/password.txt
 	pk12util -i $(KEYSORE_P12_RSA) -W $(KEYSTORE_PASSWORD) -d $(NSSDB_DIR) -k $(NSSDB_DIR)/password.txt
 	pk12util -i $(KEYSORE_P12_EC) -W $(KEYSTORE_PASSWORD) -d $(NSSDB_DIR) -k $(NSSDB_DIR)/password.txt
-	pk12util -i $(KEYSORE_P12_DSA) -W $(KEYSTORE_PASSWORD) -d $(NSSDB_DIR) -k $(NSSDB_DIR)/password.txt
+	# pk12util -i $(KEYSORE_P12_DSA) -W $(KEYSTORE_PASSWORD) -d $(NSSDB_DIR) -k $(NSSDB_DIR)/password.txt
 	if [ 1 = $(NSSDB_FIPS) ] ; then \
 		printf '\n' | modutil -fips true -dbdir $(NSSDB_DIR) ; \
 	fi
